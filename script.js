@@ -1,3 +1,7 @@
+// Biến toàn cục
+let currentCardId = null;
+let currentAiContext = ""; // Lưu ngữ cảnh cho AI (Ticket #07)
+
 // Chuyển đổi giữa các Tab
 function showTab(tabId) {
     document.querySelectorAll('.tab-content').forEach(tab => tab.classList.add('hidden'));
@@ -10,7 +14,7 @@ function showTab(tabId) {
     if(tabId === 'study' || tabId === 'ai-mode') updateCategories();
 }
 
-// --- QUẢN LÝ THẺ ---
+// --- QUẢN LÝ THẺ (CRUD) ---
 function openModal(id = null, obj = '', def = '', cat = '') {
     document.getElementById('edit-id').value = id;
     document.getElementById('input-object').value = obj;
@@ -37,9 +41,6 @@ async function saveCard() {
     loadAllCards();
 }
 
-let lastCardId = null;
-
-// --- QUẢN LÝ THẺ (CẬP NHẬT) ---
 async function loadAllCards() {
     const filterCat = document.getElementById('manage-filter-category').value;
     const cards = await eel.get_all_cards_py(filterCat)();
@@ -48,18 +49,18 @@ async function loadAllCards() {
     
     cards.forEach(card => {
         tbody.innerHTML += `
-            <tr class="hover:bg-slate-50 border-b">
+            <tr class="hover:bg-slate-50 border-b border-[#e9daa1]">
                 <td class="p-4"><input type="checkbox" class="card-checkbox" value="${card.id}"></td>
                 <td class="p-4 font-medium">${card.object}</td>
-                <td class="p-4 text-slate-600 text-sm">${card.definition}</td>
-                <td class="p-4"><span class="bg-indigo-100 text-indigo-700 px-2 py-1 rounded text-xs">${card.category}</span></td>
+                <td class="p-4 text-sm opacity-80">${card.definition}</td>
+                <td class="p-4"><span class="bg-[#e9daa1] text-[#4e382d] px-2 py-1 rounded text-xs font-bold">${card.category}</span></td>
                 <td class="p-4 text-center">
-                    <button onclick="openModal(${card.id}, '${card.object}', '${card.definition}', '${card.category}')" class="text-blue-600"><i class="fas fa-edit"></i></button>
+                    <button onclick="openModal(${card.id}, '${card.object}', '${card.definition}', '${card.category}')" class="text-[#968be5] hover:text-[#4e382d]"><i class="fas fa-edit"></i></button>
                 </td>
             </tr>
         `;
     });
-    updateCategories(); // Cập nhật lại list category ở các dropdown khác
+    updateCategories();
 }
 
 function toggleSelectAll() {
@@ -84,45 +85,72 @@ async function importExcel() {
     }
 }
 
-// --- CHẾ ĐỘ HỌC TRUYỀN THỐNG ---
-let currentCard = null;
+// --- [NEW] CHẾ ĐỘ HỌC SRS (Ticket #02, #03, #04, #05) ---
 
 async function startStudy() {
     const cat = document.getElementById('study-category').value;
-    // Gửi kèm lastCardId xuống Python để nó né ra
-    const card = await eel.get_random_card_py(cat, lastCardId)();
+    
+    // Gọi hàm lấy thẻ ĐẾN HẠN (Due Card) thay vì Random
+    const card = await eel.get_due_card_py(cat)();
     
     if(card) {
-        lastCardId = card.id; // Lưu lại ID card hiện tại
+        currentCardId = card.id;
+        
+        // Hiển thị container
         document.getElementById('card-container').classList.remove('hidden');
+        
+        // Reset trạng thái thẻ: Xóa class flipped để quay về mặt trước
+        document.getElementById('flashcard-inner').classList.remove('flipped');
+        
+        // Reset nút bấm: Hiện nút "Hiện đáp án", ẩn các nút SRS
+        document.getElementById('btn-show-answer').classList.remove('hidden');
+        document.getElementById('srs-buttons').classList.add('hidden');
+        
+        // Điền dữ liệu
         document.getElementById('card-object').innerText = card.object;
         document.getElementById('card-definition').innerText = card.definition;
-        document.getElementById('card-definition').classList.add('hidden');
         document.getElementById('user-answer').value = '';
+        
     } else {
-        alert("Không còn thẻ nào khác hoặc danh mục trống!");
+        alert("Tuyệt vời! Bạn đã hoàn thành tất cả thẻ cần ôn tập hôm nay.");
+        document.getElementById('card-container').classList.add('hidden');
     }
 }
 
 function showDefinition() {
-    document.getElementById('card-definition').classList.remove('hidden');
+    // Thêm class flipped để kích hoạt CSS 3D rotate
+    document.getElementById('flashcard-inner').classList.add('flipped');
+    
+    // Ẩn nút "Hiện đáp án", hiện các nút đánh giá
+    document.getElementById('btn-show-answer').classList.add('hidden');
+    document.getElementById('srs-buttons').classList.remove('hidden');
 }
 
-function nextCard() {
+async function submitRating(rating) {
+    if (currentCardId === null) return;
+    
+    // Gửi đánh giá về Backend để tính toán ngày ôn tiếp theo
+    await eel.update_card_progress_py(currentCardId, rating)();
+    
+    // Chuyển ngay sang thẻ tiếp theo
     startStudy();
 }
 
-// --- CHẾ ĐỘ AI ---
+// --- [UPDATED] CHẾ ĐỘ AI (Ticket #07 - Stateless) ---
+
 async function generateAIQuestion() {
     const cat = document.getElementById('ai-category').value;
     const count = document.getElementById('ai-count').value;
     
     document.getElementById('ai-setup').classList.add('hidden');
     document.getElementById('ai-chat').classList.remove('hidden');
-    document.getElementById('ai-question').innerText = "Gemini đang soạn câu hỏi...";
+    document.getElementById('ai-question').innerText = "Gemini đang suy nghĩ câu hỏi...";
     
-    const question = await eel.get_ai_question_py(cat, count)();
-    document.getElementById('ai-question').innerText = question;
+    // Backend trả về dict: {question: "...", context: "..."}
+    const result = await eel.get_ai_question_py(cat, count)();
+    
+    document.getElementById('ai-question').innerText = result.question;
+    currentAiContext = result.context; // Lưu context vào biến toàn cục JS
 }
 
 async function submitAIAnswer() {
@@ -130,11 +158,13 @@ async function submitAIAnswer() {
     document.getElementById('ai-feedback-container').classList.remove('hidden');
     document.getElementById('ai-feedback').innerText = "Đang đợi AI đánh giá...";
     
-    const feedback = await eel.get_ai_feedback_py(answer)();
+    // Gửi kèm context cũ lên để AI nhớ đề bài
+    const feedback = await eel.get_ai_feedback_py(answer, currentAiContext)();
     document.getElementById('ai-feedback').innerText = feedback;
 }
 
-// Cập nhật danh sách Category vào các Select box
+// --- CÁC HÀM HỖ TRỢ KHÁC ---
+
 async function updateCategories() {
     const cats = await eel.get_categories_py()();
     const filterSelect = document.getElementById('manage-filter-category');
@@ -145,9 +175,8 @@ async function updateCategories() {
         options += `<option value="${c}">${c}</option>`;
     });
     filterSelect.innerHTML = options;
-    filterSelect.value = currentFilter; // Giữ nguyên lựa chọn đang lọc
+    filterSelect.value = currentFilter;
     
-    // Cập nhật các select khác (Study, AI)
     [document.getElementById('study-category'), document.getElementById('ai-category')].forEach(s => {
         const val = s.value;
         s.innerHTML = options;
@@ -155,7 +184,6 @@ async function updateCategories() {
     });
 }
 
-// Lưu API Key
 function saveSettings() {
     const key = document.getElementById('api-key').value;
     eel.save_settings_py(key);
