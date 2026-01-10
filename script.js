@@ -87,23 +87,28 @@ async function importExcel() {
 
 // --- [NEW] CHẾ ĐỘ HỌC SRS (Ticket #02, #03, #04, #05) ---
 
-async function startStudy() {
+let currentStudyMode = 'due'; // Mặc định là học đúng hạn
+
+async function startStudy(mode = 'due') {
+    currentStudyMode = mode; // Lưu mode hiện tại
     const cat = document.getElementById('study-category').value;
     
-    // Gọi hàm lấy thẻ ĐẾN HẠN (Due Card) thay vì Random
-    const card = await eel.get_due_card_py(cat)();
+    // Ẩn màn hình "Hoàn thành" nếu đang hiện
+    document.getElementById('study-finished').classList.add('hidden');
+    
+    // Gọi hàm lấy thẻ với mode tương ứng
+    const card = await eel.get_due_card_py(cat, mode)();
     
     if(card) {
         currentCardId = card.id;
         
-        // Hiển thị container
+        // Hiển thị container thẻ
         document.getElementById('card-container').classList.remove('hidden');
         
-        // Reset trạng thái thẻ: Xóa class flipped để quay về mặt trước
+        // Reset trạng thái thẻ
         document.getElementById('flashcard-inner').classList.remove('flipped');
         
-        // Reset nút bấm: Hiện nút "Hiện đáp án", ẩn các nút SRS
-        document.getElementById('btn-show-answer').classList.remove('hidden');
+        // Ẩn các nút SRS (chờ lật thẻ mới hiện)
         document.getElementById('srs-buttons').classList.add('hidden');
         
         // Điền dữ liệu
@@ -112,29 +117,41 @@ async function startStudy() {
         document.getElementById('user-answer').value = '';
         
     } else {
-        alert("Tuyệt vời! Bạn đã hoàn thành tất cả thẻ cần ôn tập hôm nay.");
+        // HẾT BÀI -> Hiện màn hình tùy chọn Cram Mode
         document.getElementById('card-container').classList.add('hidden');
+        document.getElementById('study-finished').classList.remove('hidden');
     }
 }
 
 function showDefinition() {
-    // Thêm class flipped để kích hoạt CSS 3D rotate
+    // Nếu đã lật rồi thì không làm gì cả (tránh lật lại mặt trước)
+    if (document.getElementById('flashcard-inner').classList.contains('flipped')) return;
+
     document.getElementById('flashcard-inner').classList.add('flipped');
-    
-    // Ẩn nút "Hiện đáp án", hiện các nút đánh giá
-    document.getElementById('btn-show-answer').classList.add('hidden');
     document.getElementById('srs-buttons').classList.remove('hidden');
 }
 
 async function submitRating(rating) {
     if (currentCardId === null) return;
     
-    // Gửi đánh giá về Backend để tính toán ngày ôn tiếp theo
     await eel.update_card_progress_py(currentCardId, rating)();
     
-    // Chuyển ngay sang thẻ tiếp theo
-    startStudy();
+    // Tiếp tục học với mode hiện tại (due, ahead, hoặc hard)
+    startStudy(currentStudyMode);
 }
+
+// [NEW] Thêm sự kiện phím tắt (Space để lật thẻ)
+document.addEventListener('keydown', function(event) {
+    // Chỉ hoạt động khi đang ở tab Study và thẻ đang hiện
+    if (!document.getElementById('tab-study').classList.contains('hidden') && 
+        !document.getElementById('card-container').classList.contains('hidden')) {
+        
+        if (event.code === 'Enter') {
+            event.preventDefault(); // Chặn cuộn trang
+            showDefinition();
+        }
+    }
+});
 
 // --- [UPDATED] CHẾ ĐỘ AI (Ticket #07 - Stateless) ---
 

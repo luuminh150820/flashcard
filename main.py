@@ -1,15 +1,33 @@
 import eel
 import sqlite3
 import os
-import time  # Import thêm time để xử lý timestamp
+import sys
+import time 
 import pandas as pd
 from tkinter import Tk, filedialog
 from google import genai
 from dotenv import load_dotenv, set_key
 
 # 1. CẤU HÌNH BAN ĐẦU
-load_dotenv()
-DB_PATH = "database.db"
+def get_app_path():
+    """Lấy đường dẫn thư mục chứa file exe (hoặc file code khi chạy dev)"""
+    if getattr(sys, 'frozen', False):
+        # Nếu đang chạy file .exe
+        return os.path.dirname(sys.executable)
+    else:
+        # Nếu đang chạy code Python bình thường
+        return os.path.dirname(os.path.abspath(__file__))
+
+# Lấy đường dẫn gốc
+APP_ROOT = get_app_path()
+
+# 1. CẤU HÌNH BAN ĐẦU
+# Load .env từ cùng thư mục với file exe
+ENV_PATH = os.path.join(APP_ROOT, ".env")
+load_dotenv(ENV_PATH)
+
+# Đặt file DB nằm cùng thư mục với file exe
+DB_PATH = os.path.join(APP_ROOT, "database.db")
 
 def init_db():
     """Khởi tạo database và cập nhật cấu trúc bảng (Migration)"""
@@ -127,10 +145,12 @@ def get_categories_py():
 # --- [NEW] LOGIC LẤY THẺ HỌC (SRS) ---
 
 @eel.expose
-def get_due_card_py(category):
+def get_due_card_py(category, mode='due'):
     """
-    Lấy thẻ CẦN HỌC (Due Card) thay vì Random.
-    Logic: Lấy thẻ có next_review <= thời gian hiện tại.
+    Lấy thẻ dựa trên chế độ học:
+    - mode='due': Thẻ đến hạn (Mặc định).
+    - mode='ahead': Học trước thẻ tương lai (Study Ahead).
+    - mode='hard': Ôn lại thẻ khó (Ease Factor thấp).
     """
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -138,21 +158,33 @@ def get_due_card_py(category):
     
     current_time = int(time.time())
     
-    query = "SELECT * FROM flashcards WHERE next_review <= ?"
-    params = [current_time]
+    # Base Query
+    query = "SELECT * FROM flashcards WHERE 1=1"
+    params = []
     
     if category != "all":
         query += " AND category=?"
         params.append(category)
         
-    # Ưu tiên thẻ bị trễ hạn lâu nhất (ASC)
-    query += " ORDER BY next_review ASC LIMIT 1"
+    # Xử lý theo Mode
+    if mode == 'due':
+        query += " AND next_review <= ? ORDER BY next_review ASC LIMIT 1"
+        params.append(current_time)
+        
+    elif mode == 'ahead':
+        # Lấy thẻ chưa đến hạn (tương lai), ưu tiên thẻ sắp đến hạn nhất
+        query += " AND next_review > ? ORDER BY next_review ASC LIMIT 1"
+        params.append(current_time)
+        
+    elif mode == 'hard':
+        # Lấy thẻ khó (Ease factor < 2.5), ngẫu nhiên
+        query += " AND ease_factor < 2.5 ORDER BY RANDOM() LIMIT 1"
     
     cursor.execute(query, params)
     row = cursor.fetchone()
     
-    # FALLBACK: Nếu không có thẻ nào đến hạn, thử lấy thẻ mới (chưa học bao giờ - interval = 0)
-    if not row:
+    # FALLBACK (Chỉ áp dụng cho mode 'due'): Nếu hết thẻ due, thử lấy thẻ mới tinh (interval = 0)
+    if not row and mode == 'due':
         new_card_query = "SELECT * FROM flashcards WHERE interval = 0"
         new_card_params = []
         if category != "all":
@@ -222,7 +254,6 @@ def update_card_progress_py(card_id, rating):
 
 @eel.expose
 def import_from_excel_py():
-    """Import Excel (Giữ nguyên, chỉ thêm try-except tốt hơn)"""
     root = Tk()
     root.withdraw()
     root.attributes("-topmost", True)
@@ -233,15 +264,36 @@ def import_from_excel_py():
         return None
     
     try:
+        # 1. Đọc file Excel
         df = pd.read_excel(file_path, header=None).iloc[:, :3]
         df.columns = ['object', 'definition', 'category']
         df = df.dropna(subset=['object', 'definition'])
         
+        # Chuẩn hóa dữ liệu: Xóa khoảng trắng thừa
+        df['object'] = df['object'].astype(str).str.strip()
+        
         conn = sqlite3.connect(DB_PATH)
-        # Khi import, các cột SRS sẽ tự động lấy giá trị DEFAULT (0, 0, 2.5, 0)
-        df.to_sql('flashcards', conn, if_exists='append', index=False)
+        
+        # 2. Lấy danh sách Object đã tồn tại trong DB
+        existing_df = pd.read_sql("SELECT object FROM flashcards", conn)
+        existing_objects = set(existing_df['object'].str.strip().tolist())
+        
+        # 3. Lọc bỏ các dòng trùng Object
+        # Dấu ~ nghĩa là NOT (Lấy những cái KHÔNG nằm trong existing)
+        df_filtered = df[~df['object'].isin(existing_objects)]
+        
+        count_new = len(df_filtered)
+        count_duplicate = len(df) - count_new
+        
+        if count_new > 0:
+            # Import những dòng mới
+            df_filtered.to_sql('flashcards', conn, if_exists='append', index=False)
+            msg = f"Thành công! Đã thêm {count_new} thẻ mới. (Bỏ qua {count_duplicate} thẻ trùng)."
+        else:
+            msg = f"Không có thẻ mới. Tất cả {count_duplicate} thẻ đều đã tồn tại."
+            
         conn.close()
-        return f"Thành công! Đã nhập {len(df)} thẻ từ file Excel."
+        return msg
     except Exception as e:
         return f"Lỗi Import: {str(e)}"
 
@@ -305,7 +357,7 @@ def get_ai_feedback_py(user_answer, context_text):
 
 @eel.expose
 def save_settings_py(api_key):
-    set_key(".env", "GEMINI_API_KEY", api_key)
+    set_key(ENV_PATH, "GEMINI_API_KEY", api_key)
     os.environ["GEMINI_API_KEY"] = api_key
     return True
 
